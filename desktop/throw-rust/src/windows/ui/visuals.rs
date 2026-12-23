@@ -38,25 +38,6 @@ unsafe fn query_scope(app: &App) -> &'static str {
     }
 }
 
-unsafe fn command_mark(dc: HDC, tile: RECT, scale: i32, color: u32) {
-    let pen = CreatePen(PS_SOLID, (scale / 16).max(1), color);
-    let old = SelectObject(dc, pen);
-    let x = tile.left + scale / 4;
-    let y = tile.top + scale / 3;
-    MoveToEx(dc, x, y, null_mut());
-    LineTo(dc, x + scale / 5, tile.top + scale / 2);
-    LineTo(dc, x, tile.top + scale * 2 / 3);
-    MoveToEx(
-        dc,
-        tile.left + scale / 2,
-        tile.top + scale * 2 / 3,
-        null_mut(),
-    );
-    LineTo(dc, tile.left + scale * 3 / 4, tile.top + scale * 2 / 3);
-    SelectObject(dc, old);
-    DeleteObject(pen);
-}
-
 unsafe fn text(dc: HDC, value: &str, mut rect: RECT, color: u32, flags: u32) {
     SetTextColor(dc, color);
     SetBkMode(dc, TRANSPARENT as i32);
@@ -89,58 +70,22 @@ unsafe fn rounded(dc: HDC, rect: RECT, brush: HBRUSH, radius: i32, border: Optio
     }
 }
 
-unsafe fn magnifier(dc: HDC, center_x: i32, center_y: i32, size: i32) {
-    let stroke = CreatePen(PS_SOLID, (size / 10).max(1), ACCENT);
-    let old_pen = SelectObject(dc, stroke);
-    let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
-    let r = size / 3;
-    Ellipse(dc, center_x - r, center_y - r, center_x + r, center_y + r);
-    MoveToEx(dc, center_x + r / 2, center_y + r / 2, null_mut());
-    LineTo(dc, center_x + size / 2, center_y + size / 2);
-    SelectObject(dc, old_brush);
-    SelectObject(dc, old_pen);
-    DeleteObject(stroke);
-}
-
-unsafe fn folder_mark(dc: HDC, tile: RECT, scale: i32, color: u32) {
-    let brush = CreateSolidBrush(color);
-    let old_brush = SelectObject(dc, brush);
-    let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    let x = tile.left + scale * 7 / 32;
-    let y = tile.top + scale * 9 / 32;
-    let tab = RECT {
-        left: x,
-        top: y,
-        right: x + scale * 10 / 32,
-        bottom: y + scale * 4 / 32,
+/// One centered Windows icon. The font replaces per-icon drawing and bitmaps.
+unsafe fn icon_glyph(app: &App, dc: HDC, tile: RECT, glyph: char) {
+    // Thin icon strokes need a lighter blue than ACCENT on the dark theme.
+    let color = if app.settings.theme == Theme::Ink {
+        rgb(134, 176, 226)
+    } else {
+        rgb(48, 96, 156)
     };
-    let body = RECT {
-        left: x,
-        top: y + scale * 3 / 32,
-        right: tile.right - scale * 6 / 32,
-        bottom: tile.bottom - scale * 7 / 32,
-    };
-    RoundRect(
+    SelectObject(dc, app.icon_font);
+    text(
         dc,
-        tab.left,
-        tab.top,
-        tab.right,
-        tab.bottom,
-        scale / 8,
-        scale / 8,
+        glyph.encode_utf8(&mut [0; 4]),
+        tile,
+        color,
+        DT_CENTER | DT_VCENTER,
     );
-    RoundRect(
-        dc,
-        body.left,
-        body.top,
-        body.right,
-        body.bottom,
-        scale / 7,
-        scale / 7,
-    );
-    SelectObject(dc, old_pen);
-    SelectObject(dc, old_brush);
-    DeleteObject(brush);
 }
 
 pub(super) unsafe fn paint(app: &App, hwnd: HWND) {
@@ -165,7 +110,13 @@ pub(super) unsafe fn paint(app: &App, hwnd: HWND) {
         };
         FillRect(dc, &search_surface, app.field);
         rule(dc, p(20), client.right - p(20), p(80), hairline(app));
-        magnifier(dc, client.right - p(41), p(48), p(19));
+        let search = RECT {
+            left: client.right - p(56),
+            top: p(32),
+            right: client.right - p(24),
+            bottom: p(64),
+        };
+        icon_glyph(app, dc, search, command_icons::SEARCH);
 
         let scope = query_scope(app);
         SelectObject(dc, app.font);
@@ -213,6 +164,23 @@ pub(super) unsafe fn paint(app: &App, hwnd: HWND) {
             client.right - p(20),
             client.bottom - p(36),
             hairline(app),
+        );
+        // Painted here, not by the hidden STATIC, which Windows could give a white
+        // background when its text changed during an app update.
+        let mut status = [0u16; 256];
+        let length = GetWindowTextW(app.status, status.as_mut_ptr(), status.len() as i32);
+        SelectObject(dc, app.small_font);
+        text(
+            dc,
+            &String::from_utf16_lossy(&status[..length.max(0) as usize]),
+            RECT {
+                left: p(20),
+                top: client.bottom - p(30),
+                right: client.right - p(if client.right >= p(520) { 400 } else { 20 }),
+                bottom: client.bottom - p(8),
+            },
+            app.text_color(),
+            DT_LEFT | DT_VCENTER,
         );
         // Status ends at width - 400; these hints live entirely to its right.
         if client.right >= p(520) {
@@ -364,7 +332,6 @@ pub(super) unsafe fn draw_row(app: &App, item: &DRAWITEMSTRUCT) {
         };
         rounded(dc, tile, app.field, p(10), None);
         match row.action {
-            Action::Context(id) => command_icons::draw_context(dc, tile, icon_size, ACCENT, id),
             Action::App(_) => {
                 DrawIconEx(
                     dc,
@@ -378,28 +345,9 @@ pub(super) unsafe fn draw_row(app: &App, item: &DRAWITEMSTRUCT) {
                     DI_NORMAL,
                 );
             }
-            Action::Folder(_) => folder_mark(
-                dc,
-                tile,
-                icon_size,
-                if selected { ACCENT } else { app.muted() },
-            ),
-            Action::Copy(_) | Action::File(_) | Action::Url(_) | Action::DirectUrl(_) => {
-                let glyph = match row.action {
-                    Action::Copy(_) => "=",
-                    Action::File(_) => "▤",
-                    Action::Url(_) | Action::DirectUrl(_) => "↗",
-                    _ => unreachable!(),
-                };
-                SelectObject(dc, app.input_font);
-                text(dc, glyph, tile, ACCENT, DT_CENTER | DT_VCENTER);
-            }
-            // System and Utility commands (and future command kinds) get a
-            // crisp terminal mark without depending on icon fonts or assets.
             _ => {
-                if !command_icons::draw(dc, tile, icon_size, ACCENT, &row.action) {
-                    command_mark(dc, tile, icon_size, ACCENT);
-                }
+                let glyph = command_icons::glyph(&row.action);
+                icon_glyph(app, dc, tile, glyph);
             }
         }
     }
@@ -501,7 +449,7 @@ pub(super) unsafe fn draw_search_hint(app: &App, edit: HWND) {
     let saved = SaveDC(dc);
     let mut rect: RECT = zeroed();
     GetClientRect(edit, &mut rect);
-    rect.left += app.px(2);
+    rect.left += app.px(12);
     // Use the normal text face for discovery copy; the typed query retains the
     // larger input_font. Choose shorter wording instead of a crowded ellipsis.
     SelectObject(dc, app.font);

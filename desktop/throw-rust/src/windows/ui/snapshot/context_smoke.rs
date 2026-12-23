@@ -426,6 +426,7 @@ unsafe fn verify_files_and_web(
                 app.settings.direct_link_browser = Browser::Chrome;
                 app.bookmarks = vec![bookmark.clone()];
                 app.file_query = files::terms(query).unwrap_or("").into();
+                app.file_drives = files::scans_drives(query);
                 app.file_pending = false;
                 KillTimer(hwnd, FILE_TIMER);
                 app.file_entries = if case == "file" {
@@ -498,6 +499,7 @@ unsafe fn verify_files_and_web(
                         ]),
                     ))
                     .unwrap();
+                drop(sender);
                 app.file_worker = Some(receiver);
                 app.files_ready();
                 let (sender, receiver) = mpsc::channel();

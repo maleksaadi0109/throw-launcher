@@ -67,15 +67,26 @@ unsafe fn extract_high_resolution(path: &Path) -> Option<OwnedIcon> {
         core::PCWSTR,
         Win32::{
             Foundation::SIZE,
-            UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY},
+            UI::Shell::{
+                IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+                SIIGBF_RESIZETOFIT,
+            },
         },
     };
     use windows_sys::Win32::Graphics::Gdi::*;
     let factory: IShellItemImageFactory =
         SHCreateItemFromParsingName(PCWSTR(wide(path).as_ptr()), None).ok()?;
-    let bitmap = factory
-        .GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY)
-        .ok()?;
+    // "Icon only" gives Store apps a tiny logo on a colored tile. Their normal
+    // image is the clean icon; for files it could be a content thumbnail instead.
+    let store_app = path
+        .to_str()
+        .is_some_and(|p| p.starts_with(throw_launcher::index::STORE_PREFIX));
+    let mode = if store_app {
+        SIIGBF_RESIZETOFIT
+    } else {
+        SIIGBF_ICONONLY
+    };
+    let bitmap = factory.GetImage(SIZE { cx: 64, cy: 64 }, mode).ok()?;
     let color = bitmap.0 as HBITMAP;
     let mut details: BITMAP = zeroed();
     if GetObjectW(

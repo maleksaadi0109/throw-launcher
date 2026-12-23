@@ -8,8 +8,8 @@ area icon to reopen it. Right-click the tray icon to open Settings or quit.
 The global shortcut opens Throw on the foreground window's monitor and focuses
 the search field, even when Throw is already visible but another app is active.
 Settings fits its full content and Save/Cancel controls inside the monitor's
-usable area, including at high DPI. Command/action icons are original vector
-drawings rendered at the current DPI, not copied Flow graphics or enlarged PNGs.
+usable area, including at high DPI. Command/action icons come from the Segoe MDL2
+Assets font included with Windows, rendered at the current DPI; none are bundled.
 App icons request a 64-pixel Shell image on the existing background worker;
 quality still depends on what the installed application supplies.
 Right-click an app or folder to open its full-width action panel. Type to filter,
@@ -122,8 +122,10 @@ window rather than starting another background instance.
 ## Control Center
 
 - Lite mode **on by default**: at most 5,000 indexed app shortcuts; Standard:
-  20,000. Only Start menu and Desktop folders are scanned, once at startup or
-  explicitly on request. There is no whole-drive index or background polling.
+  20,000. Start menu and Desktop folders are scanned, and Microsoft Store apps
+  (such as Terminal or WhatsApp) are listed by Windows, once at startup or
+  explicitly on request. Store apps offer Open and Hide in their action panel.
+  There is no whole-drive index or background polling.
 - macOS-inspired Pearl and Graphite appearances with soft neutral surfaces and
   quiet blue selection. Fresh profiles default to Pearl; saved theme choices remain.
 - Native app icons in search results, loaded by a background Shell worker.
@@ -164,21 +166,27 @@ profile. Neither edition reads/writes Flow's or the C# edition's profile.
 
 File search uses **Windows Search's existing disk-backed SystemIndex**, accessed
 directly through native ADO COM and `Search.CollatorDSO`. It does not start
-PowerShell, load .NET, create a second full-drive file catalog, or crawl drives
-for files. The separate bounded folder index described above remains available.
+PowerShell, load .NET or create a second full-drive file catalog. The separate
+bounded folder index described above remains available.
 The Windows Search service owns file indexing and its separate resource usage.
-The Rust app keeps only 24 file candidates per query. The combined app, folder,
+The Rust app keeps only the 24 best file matches per source: exact names first,
+then names starting with the query, then other matches. The combined app, folder,
 command and file list respects the configured total limit (up to 100); the
 visible window remains three rows. When files match, up to half the list is
 reserved for existing app/folder/command matches. `file:` uses the list for files
 only. File rows show their full path below the filename.
 
-Only files in Windows-indexed locations can appear. Adjust **Windows Settings →
+Ordinary queries show only files in Windows-indexed locations. A **`file:`** query
+also scans fixed drives on which Windows Search has indexed nothing (often a second
+drive). Indexed matches appear first; the scan runs once on the same background
+worker, skips hidden/system items and links, stops when the query changes or after
+15 seconds, and keeps only its best 24 matches in memory. Partly indexed drives are
+not scanned. For those, adjust **Windows Settings →
 Searching Windows / Indexing Options** to include folders; newly created, moved,
 or deleted files may lag until Windows refreshes its catalog. Network/UNC and
-device paths are not supported. There is no fallback file crawl. Windows Search
-disabled/unavailable, provider failures and unsupported wildcard characters
-(`%`, `_`, `[` and `]`) produce a status message while app search keeps working.
+device paths are not supported. Windows Search
+disabled/unavailable and provider failures produce a status message while app
+search keeps working. `%`, `_`, `[` and `]` match literally; they are not wildcards.
 The app does not change Windows indexing settings during normal use.
 
 Queries are debounced by 150 ms and run on a single background worker with a
@@ -198,10 +206,9 @@ trust. Typed text is never passed to a shell or executed as a command.
 
 This is a working foundation, **not full Flow feature parity**. Existing .NET,
 Python and JavaScript plugins cannot be loaded. Plugin marketplace, Everything
-integration, UWP-only app discovery, arbitrary shell commands, custom themes,
+integration, arbitrary shell commands, custom themes,
 extension APIs, custom icon packs, multilingual UI, automatic updating and a
-signed installer are not implemented. Shortcuts to packaged applications in the
-Start menu can still work.
+signed installer are not implemented.
 
 The app deliberately does not execute typed shell commands or arbitrary URL
 protocols. Application shortcuts in your own Start menu/Desktop are executable

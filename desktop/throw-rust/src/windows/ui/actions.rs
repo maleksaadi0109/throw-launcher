@@ -14,6 +14,7 @@ pub(super) const COPY_URL: usize = 8;
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     App,
+    StoreApp,
     Folder,
     File,
     Web,
@@ -49,6 +50,8 @@ pub(super) fn rows(kind: Kind, filter: &str) -> Vec<ResultRow> {
             (COPY_PATH, "Copy path"),
             (LAUNCH, "Open"),
         ],
+        // No shortcut file: Windows resolves these by application ID.
+        Kind::StoreApp => &[(HIDE, "Hide launcher"), (LAUNCH, "Open")],
         Kind::Folder => &[
             (CONTAINING, "Open containing folder"),
             (HIDE, "Hide launcher"),
@@ -131,7 +134,7 @@ pub(super) unsafe fn target_folder(path: &Path) -> Result<PathBuf, String> {
 }
 
 unsafe fn launch(hwnd: HWND, entry: &Entry, verb: &'static str) -> Result<(), String> {
-    if !entry.valid() || !entry.path.is_file() {
+    if !entry.available() {
         return Err("This app shortcut no longer exists. Rebuild the app index.".into());
     }
     let normalized: PathBuf = entry.path.components().collect();
@@ -558,6 +561,7 @@ fn containing_folder(path: &Path) -> Result<OsString, String> {
 impl Target {
     fn kind(&self) -> Kind {
         match self {
+            Self::App(entry) if entry.store_id().is_some() => Kind::StoreApp,
             Self::App(_) => Kind::App,
             Self::Folder(_) => Kind::Folder,
             Self::File(_) => Kind::File,

@@ -49,8 +49,8 @@ verified publisher signature.
 
 | Feature | How it works |
 | --- | --- |
-| **Apps and folders** | Start typing a name. Use arrows, Enter, or Alt+1–9. |
-| **File search** | Type `file: invoice`. Uses the existing Windows Search catalog rather than a second whole-disk index. Windows Search must be available. |
+| **Apps and folders** | Start typing a name. Finds desktop programs and Microsoft Store apps such as WhatsApp and Terminal. Use arrows, Enter, or Alt+1–9. |
+| **File search** | Type `file: invoice`. Uses the existing Windows Search catalog rather than a second whole-disk index, and also scans fixed drives that Windows has not indexed. |
 | **Quick calculations** | Type `= (12 + 3) * 2`, then Enter to copy the answer. |
 | **Web and bookmarks** | Type `? search terms` or a full URL. Browser bookmark discovery is opt-in; keyword web providers are configurable. |
 | **System commands** | Type `>` or search for Restart, Shut down, Lock, and other commands. Disruptive actions ask for confirmation. |
@@ -68,8 +68,8 @@ unavailable if another app has already registered it; Throw reports that conflic
 
 - Lite mode is enabled by default.
 - Application icons load on demand through a bounded background cache.
-- Original command icons use bounded, temporary supersampling for smooth edges
-  rather than loading a large image library.
+- Command icons come from the icon font included with Windows, so no images are
+  bundled or loaded.
 - Windows supplies application icons; older applications may only provide
   low-resolution artwork.
 - File results reuse Windows Search. Its service cost is separate from Throw's
