@@ -15,11 +15,51 @@ pub struct Entry {
     pub path: PathBuf,
 }
 
+/// Packaged (Microsoft Store) apps have no shortcut file. Windows addresses them
+/// through this virtual folder, followed by a validated application ID.
+pub const STORE_PREFIX: &str = r"shell:AppsFolder\";
+pub const STORE_LIMIT: usize = 1_000;
+
+/// Only `PackageFamily!App` IDs: never paths, arguments or other Shell names.
+fn valid_store_id(id: &str) -> bool {
+    id.len() <= 256
+        && id.split_once('!').is_some_and(|(family, app)| {
+            [family, app].iter().all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+        })
+}
+
 impl Entry {
+    pub fn store(name: String, id: &str) -> Option<Self> {
+        let entry = Self {
+            name,
+            path: format!("{STORE_PREFIX}{id}").into(),
+        };
+        (entry.store_id().is_some() && entry.valid()).then_some(entry)
+    }
+
+    pub fn store_id(&self) -> Option<&str> {
+        self.path
+            .to_str()?
+            .strip_prefix(STORE_PREFIX)
+            .filter(|id| valid_store_id(id))
+    }
+
+    /// Store apps are resolved by Windows on launch; shortcuts must still exist.
+    pub fn available(&self) -> bool {
+        self.valid() && (self.store_id().is_some() || self.path.is_file())
+    }
+
     pub fn valid(&self) -> bool {
-        !self.name.is_empty()
-            && self.name.len() <= 512
-            && !self.name.contains('\0')
+        let named = !self.name.is_empty() && self.name.len() <= 512 && !self.name.contains('\0');
+        if self.store_id().is_some() {
+            return named;
+        }
+        named
             && self.path.is_absolute()
             && self.path.as_os_str().len() <= 4096
             && !self.path.to_string_lossy().contains('\0')
@@ -143,6 +183,32 @@ mod tests {
         assert_eq!(limited.entries.len(), 1);
         assert!(limited.truncated);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn store_apps_accept_only_package_application_ids() {
+        let app = Entry::store(
+            "WhatsApp".into(),
+            "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+        )
+        .unwrap();
+        assert!(app.valid() && app.available());
+        for id in [
+            "",
+            "NoSeparator",
+            "!App",
+            "Family!",
+            "Family!App!Other",
+            r"Family!App\..\evil.exe",
+            "Family!App --flag",
+            r"C:\evil.exe",
+        ] {
+            assert!(Entry::store("bad".into(), id).is_none(), "{id}");
+        }
+        assert!(!Entry {
+            name: "bad".into(),
+            path: "shell:Startup".into()
+        }
+        .valid());
     }
     #[test]
     fn cached_paths_must_be_absolute_and_allowlisted() {

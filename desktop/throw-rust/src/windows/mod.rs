@@ -1,5 +1,6 @@
 mod icons;
 mod platform;
+mod store;
 mod system_actions;
 mod ui;
 

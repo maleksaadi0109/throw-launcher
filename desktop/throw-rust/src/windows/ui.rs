@@ -45,6 +45,9 @@ const FILES_READY: u32 = WM_APP + 5;
 const FIT_RESULTS: u32 = WM_APP + 4;
 const SHOW_REQUEST: u32 = WM_APP + 6;
 const APPLY_LAUNCHER_DPI: u32 = WM_APP + 7;
+const TEXT_FACE: &str = "Segoe UI";
+/// Microsoft's own icon font, part of Windows 10 and 11. Nothing is bundled.
+const ICON_FACE: &str = "Segoe MDL2 Assets";
 const SEARCH: usize = 101;
 const RESULTS: usize = 102;
 const SETTINGS_BUTTON: usize = 103;
@@ -94,7 +97,7 @@ struct App {
     instance: HINSTANCE,
     font: HFONT,
     small_font: HFONT,
-    heading_font: HFONT,
+    icon_font: HFONT,
     input_font: HFONT,
     background: HBRUSH,
     field: HBRUSH,
@@ -121,6 +124,8 @@ struct App {
     file_entries: Vec<FileEntry>,
     file_error: Option<String>,
     file_pending: bool,
+    file_drives: bool,
+    file_cancel: Arc<AtomicBool>,
     shown_query: String,
 }
 
@@ -253,7 +258,8 @@ impl App {
             SS_ENDELLIPSIS as u32,
             [20, 638, 400, 24],
         );
-        SendMessageW(self.status, WM_SETFONT, self.small_font as usize, 1);
+        // Holds the text for assistive tools; paint() draws it on the footer.
+        ShowWindow(self.status, SW_HIDE);
         if [self.edit, self.list, self.status]
             .iter()
             .any(|h| h.is_null())
@@ -314,18 +320,6 @@ impl App {
             (height - self.px(158)).max(self.px(64)),
             0,
         );
-        place(
-            self.status,
-            self.px(20),
-            height - self.px(30),
-            if width >= self.px(520) {
-                (width - self.px(420)).max(1)
-            } else {
-                width - self.px(40)
-            },
-            self.px(22),
-            0,
-        );
     }
 
     fn request_result_icons(&mut self) {
@@ -349,6 +343,10 @@ impl App {
 
     unsafe fn set_status(&self, message: &str) {
         SetWindowTextW(self.status, wide(message).as_ptr());
+        let mut footer: RECT = zeroed();
+        GetClientRect(self.hwnd, &mut footer);
+        footer.top = footer.bottom - self.px(35);
+        InvalidateRect(self.hwnd, &footer, 0);
     }
 
     unsafe fn refresh(&mut self) {
@@ -381,8 +379,13 @@ impl App {
         } else {
             files::terms(&text).unwrap_or("").to_string()
         };
-        if terms != self.file_query {
+        let drives = files::scans_drives(&text);
+        if terms != self.file_query || drives != self.file_drives {
             self.file_query = terms;
+            self.file_drives = drives;
+            if self.file_worker.is_some() {
+                self.file_cancel.store(true, Ordering::Relaxed);
+            }
             self.file_entries.clear();
             self.file_error = None;
             self.file_pending = !self.file_query.is_empty();
@@ -435,10 +438,14 @@ impl App {
         if let Some(error) = &self.file_error {
             self.set_status(error);
         } else if self.file_pending {
-            self.set_status("Searching indexed files… Apps can be opened now.");
+            self.set_status(if self.file_drives {
+                "Searching files on all drives…"
+            } else {
+                "Searching indexed files… Apps can be opened now."
+            });
         } else if self.worker.is_none() {
             self.set_status(&if self.rows.is_empty() && !text.trim().is_empty() {
-                "No matches. Files need 2+ characters and an indexed folder; try a folder name or local path too.".into()
+                "No matches. Type file: before a name to search files on all drives.".into()
             } else {
                 format!(
                     "{} apps · {} folders · {}",
@@ -551,29 +558,12 @@ impl App {
     unsafe fn launcher_dpi_changed(&mut self, dpi: u32) {
         self.scale = dpi.max(96) as f64 / 96.0;
         let next = [
-            (17, FW_NORMAL),
-            (12, FW_NORMAL),
-            (29, FW_BOLD),
-            (21, FW_NORMAL),
+            (17, TEXT_FACE),
+            (12, TEXT_FACE),
+            (20, ICON_FACE),
+            (21, TEXT_FACE),
         ]
-        .map(|(size, weight)| {
-            CreateFontW(
-                -(size as f64 * self.scale).round() as i32,
-                0,
-                0,
-                0,
-                weight as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                OUT_DEFAULT_PRECIS as u32,
-                CLIP_DEFAULT_PRECIS as u32,
-                CLEARTYPE_QUALITY as u32,
-                DEFAULT_PITCH as u32,
-                wide("Segoe UI").as_ptr(),
-            )
-        });
+        .map(|(size, face)| create_font(size, face, self.scale));
         if next.iter().any(|font| font.is_null()) {
             for font in next {
                 if !font.is_null() {
@@ -582,23 +572,9 @@ impl App {
             }
             return;
         }
-        let old = [
-            self.font,
-            self.small_font,
-            self.heading_font,
-            self.input_font,
-        ];
-        [
-            self.font,
-            self.small_font,
-            self.heading_font,
-            self.input_font,
-        ] = next;
-        for (control, font) in [
-            (self.edit, self.input_font),
-            (self.list, self.font),
-            (self.status, self.small_font),
-        ] {
+        let old = [self.font, self.small_font, self.icon_font, self.input_font];
+        [self.font, self.small_font, self.icon_font, self.input_font] = next;
+        for (control, font) in [(self.edit, self.input_font), (self.list, self.font)] {
             SendMessageW(control, WM_SETFONT, font as usize, 0);
         }
         for font in old {
@@ -696,7 +672,15 @@ impl App {
         self.worker = Some(receiver);
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(|| {
-                let scan = index::scan(&roots, limit);
+                // Store apps first, so they are never cut off by the index limit.
+                let store = super::store::apps();
+                let store_failed = store.is_err();
+                let mut store = store.unwrap_or_default();
+                store.truncate(limit);
+                let mut scan = index::scan(&roots, limit - store.len());
+                scan.unreadable += usize::from(store_failed);
+                scan.entries.append(&mut store);
+                scan.entries.sort_by_cached_key(|e| e.name.to_lowercase());
                 save_index(&cache, &scan.entries)?;
                 let folder_scan = folders::scan(&folder_roots, lite);
                 folders::save(&folder_cache, &folder_scan.entries)?;
@@ -880,7 +864,7 @@ impl App {
             }
             Action::App(i) => {
                 if let Some(entry) = self.entries.get(i) {
-                    if !entry.valid() || !entry.path.is_file() {
+                    if !entry.available() {
                         Err("The shortcut no longer exists. Rebuild the app index.".into())
                     } else {
                         let result = open(self.hwnd, entry.path.as_os_str());
@@ -1338,24 +1322,54 @@ impl App {
         }
         let query = self.file_query.clone();
         let hwnd = self.hwnd as usize;
-        let (sender, receiver) = mpsc::sync_channel(1);
+        let drives = self.file_drives;
+        self.file_cancel.store(false, Ordering::Relaxed);
+        let cancel = Arc::clone(&self.file_cancel);
+        // Two messages at most: indexed files, then those plus scanned drives.
+        let (sender, receiver) = mpsc::sync_channel(2);
         self.file_worker = Some(receiver);
         std::thread::spawn(move || {
-            let result =
-                std::panic::catch_unwind(|| super::files::search(&query)).unwrap_or_else(|_| {
-                    Err("File search failed unexpectedly. Apps still work.".into())
-                });
-            if sender.send((query, result)).is_ok() {
+            let mut result = std::panic::catch_unwind(|| super::files::search(&query))
+                .unwrap_or_else(
+                    |_| Err("File search failed unexpectedly. Apps still work.".into()),
+                );
+            if let (true, Ok(entries)) = (drives, result.as_mut()) {
+                let _ = sender.send((query.clone(), Ok(entries.clone())));
                 PostMessageW(hwnd as HWND, FILES_READY, 0, 0);
+                entries.extend(super::files::search_drives(&query, &cancel));
+                files::sort_by_relevance(entries, &query);
             }
+            let _ = sender.send((query, result));
+            // Disconnect before waking the UI: that marks the search as finished.
+            drop(sender);
+            PostMessageW(hwnd as HWND, FILES_READY, 0, 0);
         });
     }
 
     unsafe fn files_ready(&mut self) {
-        let completed = self.file_worker.take().and_then(|r| r.try_recv().ok());
+        let Some(receiver) = self.file_worker.take() else {
+            return; // Both messages were already handled together.
+        };
+        let mut completed = None;
+        let finished = loop {
+            match receiver.try_recv() {
+                Ok(message) => completed = Some(message),
+                Err(mpsc::TryRecvError::Empty) => break false,
+                Err(mpsc::TryRecvError::Disconnected) => break true,
+            }
+        };
+        let cancelled = self.file_cancel.load(Ordering::Relaxed);
+        if finished {
+            self.file_cancel.store(false, Ordering::Relaxed);
+        } else {
+            self.file_worker = Some(receiver);
+            if completed.is_none() || cancelled {
+                return;
+            }
+        }
         if let Some((query, result)) = completed {
-            if query == self.file_query {
-                self.file_pending = false;
+            if query == self.file_query && !cancelled {
+                self.file_pending = !finished;
                 match result {
                     Ok(entries) => self.file_entries = entries,
                     Err(error) => self.file_error = Some(error),
@@ -1418,6 +1432,31 @@ impl App {
 
 fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16)
+}
+
+unsafe fn create_font(size: i32, face: &str, scale: f64) -> HFONT {
+    // Colored ClearType fringes suit text, not icon shapes.
+    let quality = if face == ICON_FACE {
+        ANTIALIASED_QUALITY
+    } else {
+        CLEARTYPE_QUALITY
+    };
+    CreateFontW(
+        -(size as f64 * scale).round() as i32,
+        0,
+        0,
+        0,
+        FW_NORMAL as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        quality as u32,
+        DEFAULT_PITCH as u32,
+        wide(face).as_ptr(),
+    )
 }
 
 unsafe fn register_hotkey(hwnd: HWND, hotkey: Hotkey) -> bool {
@@ -1753,24 +1792,7 @@ unsafe fn run_native() -> Result<(), String> {
         32,
         LR_DEFAULTCOLOR,
     ) as HICON;
-    let font = |height: i32, weight| {
-        CreateFontW(
-            -(height as f64 * scale).round() as i32,
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32,
-            CLEARTYPE_QUALITY as u32,
-            DEFAULT_PITCH as u32,
-            wide("Segoe UI").as_ptr(),
-        )
-    };
+    let font = |size, face| create_font(size, face, scale);
     let mut app = App {
         hwnd: null_mut(),
         settings_hwnd: null_mut(),
@@ -1783,10 +1805,10 @@ unsafe fn run_native() -> Result<(), String> {
         instance,
         icon,
         scale,
-        font: font(17, FW_NORMAL as i32),
-        small_font: font(12, FW_NORMAL as i32),
-        heading_font: font(29, FW_BOLD as i32),
-        input_font: font(21, FW_NORMAL as i32),
+        font: font(17, TEXT_FACE),
+        small_font: font(12, TEXT_FACE),
+        icon_font: font(20, ICON_FACE),
+        input_font: font(21, TEXT_FACE),
         icons: None,
         background: null_mut(),
         field: null_mut(),
@@ -1814,6 +1836,8 @@ unsafe fn run_native() -> Result<(), String> {
         file_entries: vec![],
         file_error: None,
         file_pending: false,
+        file_drives: false,
+        file_cancel: Arc::new(AtomicBool::new(false)),
         shown_query: String::new(),
         reindex_again: false,
         portable,
@@ -1885,6 +1909,7 @@ unsafe fn run_native() -> Result<(), String> {
             validate_file(&file)?;
             SetWindowTextW(app.edit, wide("file: native-file-smoke").as_ptr());
             app.file_query = "native-file-smoke".into();
+            app.file_drives = true;
             app.file_entries = vec![FileEntry { path: file.clone() }];
             app.refresh();
             if app.rows.len() != 1
@@ -2009,7 +2034,7 @@ unsafe fn run_native() -> Result<(), String> {
             for object in [
                 app.font,
                 app.small_font,
-                app.heading_font,
+                app.icon_font,
                 app.input_font,
                 app.background,
                 app.field,

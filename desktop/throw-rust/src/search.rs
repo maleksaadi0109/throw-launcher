@@ -173,7 +173,10 @@ pub fn query_sources(
             },
             _ => ResultRow {
                 title: entries[i].name.clone(),
-                detail: entries[i].path.to_string_lossy().into_owned(),
+                detail: match entries[i].store_id() {
+                    Some(id) => format!("Windows app · {id}"),
+                    None => entries[i].path.to_string_lossy().into_owned(),
+                },
                 action: Action::App(i),
             },
         });
@@ -194,6 +197,12 @@ pub fn query_sources(
         // Throw preferences live in the Settings button and explicit > palette.
         // Ordinary "settings" searches should surface Windows settings instead.
         commands.retain(|row| !matches!(row.action, Action::Settings));
+        // An app with exactly the typed name wins over commands with that alias.
+        if rows.first().is_some_and(|row| {
+            matches!(row.action, Action::App(_)) && row.title.to_lowercase() == needle
+        }) {
+            commands.insert(0, rows.remove(0));
+        }
         commands.append(&mut rows);
         commands.truncate(settings.max_results);
         rows = commands;
@@ -300,6 +309,19 @@ mod tests {
         assert_eq!(rows[1].title, "Codec");
         assert_eq!(query("vsc", &entries, &s)[0].title, "Visual Studio Code");
         assert!(query("not here", &entries, &s).is_empty());
+    }
+    #[test]
+    fn store_app_named_exactly_like_a_command_alias_comes_first() {
+        let entries = [Entry::store(
+            "Terminal".into(),
+            "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+        )
+        .unwrap()];
+        let rows = query("terminal", &entries, &Settings::default());
+        assert!(matches!(rows[0].action, Action::App(0)));
+        assert!(rows[0].detail.starts_with("Windows app · "));
+        // The terminal commands stay available below the app.
+        assert!(rows.len() > 1);
     }
     #[test]
     fn commands_and_actions() {
