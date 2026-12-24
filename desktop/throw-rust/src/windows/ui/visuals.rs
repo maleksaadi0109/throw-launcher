@@ -190,6 +190,9 @@ pub(super) unsafe fn paint(app: &App, hwnd: HWND) {
                 .get(selected as usize)
                 .map_or("Open", |row| match &row.action {
                     Action::Copy(_) => "Copy",
+                    Action::Live(Live::Sound, _) => "Use",
+                    Action::Live(Live::Apps, _) => "Close",
+                    Action::Live(..) => "Connect",
                     Action::App(_)
                     | Action::Folder(_)
                     | Action::File(_)

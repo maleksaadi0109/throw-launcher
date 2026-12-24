@@ -18,6 +18,9 @@ pub enum Action {
     /// A URL typed directly, not a web-provider search or bookmark.
     DirectUrl(String),
     Copy(String),
+    /// A network, device or sound output from a live list, by its key.
+    Live(crate::live::Live, String),
+    Volume(crate::commands::Volume),
     Settings,
     Reindex,
     Quit,

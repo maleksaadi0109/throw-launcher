@@ -1,4 +1,5 @@
 //! Closed command catalog: search text is never interpreted as a shell command.
+use crate::live;
 use crate::search::{Action, ResultRow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +106,29 @@ pub enum UtilityCommand {
     MeasureMemory,
     LightTheme,
     DarkTheme,
+    NightLight,
+    /// Types the list's word into the search field.
+    Live(live::Live),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Volume {
+    Set(u8),
+    Up,
+    Down,
+    Mute,
+}
+
+/// `volume 30`, `vol 30%` or `صوت 30`.
+fn volume_level(input: &str) -> Option<u8> {
+    let rest = ["volume", "vol", "صوت"]
+        .iter()
+        .find_map(|word| input.strip_prefix(word)?.strip_prefix([' ', ':']))?;
+    let number = rest.trim().trim_end_matches('%').trim_end();
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok().filter(|level| *level <= 100)
 }
 
 pub fn search(filter: &str) -> Vec<ResultRow> {
@@ -114,6 +138,13 @@ pub fn search(filter: &str) -> Vec<ResultRow> {
     let filter = filter.trim().to_lowercase();
     if filter.len() > 512 || filter.chars().any(char::is_control) {
         return vec![];
+    }
+    if let Some(level) = volume_level(&filter) {
+        return vec![ResultRow {
+            title: format!("Set volume to {level}%"),
+            detail: "Sound · Enter to change the volume".into(),
+            action: Action::Volume(Volume::Set(level)),
+        }];
     }
     let catalog = [
         (
@@ -189,10 +220,46 @@ pub fn search(filter: &str) -> Vec<ResultRow> {
             Action::Utility(WindowsSettings(Display)),
         ),
         (
+            "Night light",
+            "Windows · Turn warm screen colors on or off",
+            "nightlight night mode blue light warm screen الإضاءة الليلية الوضع الليلي",
+            Action::Utility(NightLight),
+        ),
+        (
+            "Volume up",
+            "Sound · 10% louder",
+            "volume up louder sound increase رفع الصوت",
+            Action::Volume(Volume::Up),
+        ),
+        (
+            "Volume down",
+            "Sound · 10% quieter",
+            "volume down quieter sound decrease خفض الصوت",
+            Action::Volume(Volume::Down),
+        ),
+        (
+            "Mute or unmute",
+            "Sound · Turn sound off or on",
+            "mute unmute silent volume sound كتم الصوت",
+            Action::Volume(Volume::Mute),
+        ),
+        (
+            "Sound outputs",
+            "Sound · Switch between speakers and headphones",
+            "sound output audio device speakers headphones volume سماعات",
+            Action::Utility(Live(live::Live::Sound)),
+        ),
+        (
             "Sound settings",
             "Windows · Audio devices and volume",
             "sound audio volume",
             Action::Utility(WindowsSettings(Sound)),
+        ),
+        (
+            "Bluetooth devices",
+            "Bluetooth · Connect paired headphones and speakers",
+            "bluetooth devices connect headphones بلوتوث",
+            Action::Utility(Live(live::Live::Bluetooth)),
         ),
         (
             "Bluetooth settings",
@@ -205,6 +272,12 @@ pub fn search(filter: &str) -> Vec<ResultRow> {
             "Windows · Network status and connections",
             "network internet ethernet",
             Action::Utility(WindowsSettings(Network)),
+        ),
+        (
+            "Wi-Fi networks",
+            "Windows · See nearby networks and connect",
+            "wifi wi-fi wireless connect internet network واي فاي شبكة",
+            Action::Utility(Live(live::Live::Wifi)),
         ),
         (
             "Wi-Fi settings",
@@ -271,6 +344,12 @@ pub fn search(filter: &str) -> Vec<ResultRow> {
             "Windows · Configure the Windows Search index",
             "indexing options windows search",
             Action::Utility(IndexOptions),
+        ),
+        (
+            "Close an app",
+            "Windows · Close an open app, or force a frozen one",
+            "kill close frozen end task force app not responding إغلاق برنامج",
+            Action::Utility(Live(live::Live::Apps)),
         ),
         (
             "Command Prompt",
@@ -346,12 +425,42 @@ mod tests {
                 Action::System(SystemCommand::Restart)
             );
         }
+        for input in ["night", "night light", "night mode", "nightlight", "ليلي"] {
+            assert_eq!(
+                search(input)[0].action,
+                Action::Utility(UtilityCommand::NightLight)
+            );
+        }
         assert!(search("restart & calc.exe").is_empty());
         assert!(search("cmd /c whoami").is_empty());
         assert!(search("shutdown\0").is_empty());
         assert!(search("ms-settings:evil").is_empty());
         assert!(search(&"a".repeat(513)).is_empty());
         assert!(search("").len() > 30);
+    }
+    #[test]
+    fn volume_queries_accept_only_whole_percentages() {
+        for (input, level) in [("volume 30", 30), ("Vol 5%", 5), ("صوت 100", 100)] {
+            let rows = search(input);
+            assert_eq!(rows.len(), 1, "{input}");
+            assert_eq!(rows[0].action, Action::Volume(Volume::Set(level)));
+        }
+        for input in [
+            "volume 101",
+            "volume -5",
+            "volume 3.5",
+            "volume30",
+            "vol 300",
+        ] {
+            assert!(search(input).is_empty(), "{input}");
+        }
+        assert_eq!(search("volume")[0].action, Action::Volume(Volume::Up));
+        assert_eq!(search("mute")[0].action, Action::Volume(Volume::Mute));
+        let settings = crate::config::Settings::default();
+        assert_eq!(
+            crate::search::query("volume 30", &[], &settings)[0].action,
+            Action::Volume(Volume::Set(30))
+        );
     }
     #[test]
     fn disruptive_actions_are_guarded_and_never_force_close() {
