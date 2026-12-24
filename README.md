@@ -53,7 +53,11 @@ verified publisher signature.
 | **File search** | Type `file: invoice`. Uses the existing Windows Search catalog rather than a second whole-disk index, and also scans fixed drives that Windows has not indexed. |
 | **Quick calculations** | Type `= (12 + 3) * 2`, then Enter to copy the answer. |
 | **Web and bookmarks** | Type `? search terms` or a full URL. Browser bookmark discovery is opt-in; keyword web providers are configurable. |
-| **System commands** | Type `>` or search for Restart, Shut down, Lock, and other commands. Disruptive actions ask for confirmation. |
+| **System commands** | Type `>` or search for Restart, Shut down, Lock, **Night light** on/off, and other commands. Disruptive actions ask for confirmation. |
+| **Wi-Fi networks** | Type `wifi`, choose a network and press Enter. Saved networks connect directly; for new ones, Windows opens its own list and asks for the password. |
+| **Sound control** | Type `volume 30`, `volume up` or `mute`. Type `sound` to switch between speakers and headphones. |
+| **Bluetooth devices** | Type `bluetooth` to connect or disconnect paired headphones and speakers. New devices are paired in Windows Settings. |
+| **Close a frozen app** | Type `kill`, choose an app and confirm. Frozen apps come first. Working apps can still ask to save. |
 | **Inline actions** | Right-click a result or press **Ctrl+K** in search. Filter actions, use Alt+numbers, then Esc/Back to return to your search. |
 | **File and web actions** | Open files, open their containing folder, copy paths, open URLs, or copy links. App-only elevation options are not shown for these results. |
 | **Native editing** | Ctrl+A, C, X, V and Z work in the search field. |

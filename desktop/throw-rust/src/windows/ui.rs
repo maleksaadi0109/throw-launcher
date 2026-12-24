@@ -22,10 +22,12 @@ use std::{
 };
 use throw_launcher::{
     bookmarks::{self, Bookmark},
+    commands::UtilityCommand,
     config::{import_preferences, read_bounded, Browser, Hotkey, Settings, Theme},
     files::{self, FileEntry},
     folders::{self, Folder},
     index::{self, Entry, Scan, LITE_INDEX_LIMIT, STANDARD_INDEX_LIMIT},
+    live::{self, Item, Live},
     search::{self, Action, ResultRow},
 };
 use windows_sys::Win32::{
@@ -45,6 +47,7 @@ const FILES_READY: u32 = WM_APP + 5;
 const FIT_RESULTS: u32 = WM_APP + 4;
 const SHOW_REQUEST: u32 = WM_APP + 6;
 const APPLY_LAUNCHER_DPI: u32 = WM_APP + 7;
+const LIVE_READY: u32 = WM_APP + 8;
 const TEXT_FACE: &str = "Segoe UI";
 /// Microsoft's own icon font, part of Windows 10 and 11. Nothing is bundled.
 const ICON_FACE: &str = "Segoe MDL2 Assets";
@@ -127,6 +130,22 @@ struct App {
     file_drives: bool,
     file_cancel: Arc<AtomicBool>,
     shown_query: String,
+    /// The Wi-Fi, Bluetooth or sound list the query asks for, while it is open.
+    live: Option<Live>,
+    live_worker: Option<(Live, Receiver<LiveUpdate>)>,
+    live_items: Vec<Item>,
+    live_status: String,
+    /// Chosen while the list was still loading; started when the worker ends.
+    live_next: Option<Item>,
+    /// The app last asked to close; choosing it again ends it.
+    close_asked: Option<String>,
+    /// The result of a switch, kept in the footer until the query changes.
+    notice: String,
+}
+
+struct LiveUpdate {
+    items: Result<Vec<Item>, String>,
+    status: Option<String>,
 }
 
 impl App {
@@ -349,6 +368,11 @@ impl App {
         InvalidateRect(self.hwnd, &footer, 0);
     }
 
+    unsafe fn show_notice(&mut self, message: String) {
+        self.set_status(&message);
+        self.notice = message;
+    }
+
     unsafe fn refresh(&mut self) {
         if self.context.is_some() {
             self.refresh_context();
@@ -364,13 +388,14 @@ impl App {
         let keep_selection = text == self.shown_query && !self.rows.is_empty();
         let selected = SendMessageW(self.list, LB_GETCURSEL, 0, 0);
         let selected_path = if keep_selection && selected >= 0 {
-            self.rows
-                .get(selected as usize)
-                .map(|row| row.detail.clone())
+            self.rows.get(selected as usize).map(selection_key)
         } else {
             None
         };
         let old_top = SendMessageW(self.list, LB_GETTOPINDEX, 0, 0).max(0);
+        if text != self.shown_query {
+            self.notice.clear();
+        }
         self.shown_query = text.clone();
         let terms = if self.settings.web_search
             && throw_launcher::web::match_provider(&text, &self.settings.web_providers).is_some()
@@ -408,6 +433,27 @@ impl App {
             self.settings.max_results,
             text.trim().starts_with("file:"),
         );
+        let wanted = live::terms(&text);
+        let kind = wanted.as_ref().map(|(live, _)| *live);
+        if kind != self.live {
+            self.live = kind;
+            self.live_items = vec![];
+            self.live_next = None;
+            self.close_asked = None;
+            if let Some(live) = kind {
+                self.live_status = live.searching().into();
+                self.start_live(None);
+            }
+        }
+        if let Some((live, filter)) = wanted {
+            // The list is already on screen; do not offer to show it.
+            self.rows
+                .retain(|row| row.action != Action::Utility(UtilityCommand::Live(live)));
+            let mut rows = live::rows(live, &self.live_items, &filter);
+            rows.append(&mut self.rows);
+            rows.truncate(self.settings.max_results);
+            self.rows = rows;
+        }
         // EN_CHANGE is synchronous inside WM_CUT/PASTE/UNDO. Resize after that
         // native operation finishes, rather than re-entering it mid-mutation.
         PostMessageW(self.hwnd, FIT_RESULTS, 0, 0);
@@ -422,7 +468,8 @@ impl App {
         }
         if !self.rows.is_empty() {
             let selection = if keep_selection {
-                selected_path.and_then(|path| self.rows.iter().position(|row| row.detail == path))
+                selected_path
+                    .and_then(|path| self.rows.iter().position(|row| selection_key(row) == path))
             } else {
                 Some(0)
             };
@@ -435,7 +482,11 @@ impl App {
             );
         }
         self.request_result_icons();
-        if let Some(error) = &self.file_error {
+        if !self.notice.is_empty() {
+            self.set_status(&self.notice);
+        } else if self.live.is_some() {
+            self.set_status(&self.live_status);
+        } else if let Some(error) = &self.file_error {
             self.set_status(error);
         } else if self.file_pending {
             self.set_status(if self.file_drives {
@@ -517,7 +568,7 @@ impl App {
         self.layout();
     }
 
-    unsafe fn show(&self) {
+    unsafe fn show(&mut self) {
         // Capture the user's active window BEFORE activating Throw. Using the
         // launcher's previous position would reopen it on the wrong monitor.
         let work = placement::work_area(GetForegroundWindow());
@@ -553,6 +604,9 @@ impl App {
         }
         SetFocus(self.edit);
         SendMessageW(self.edit, EM_SETSEL, 0, -1);
+        if self.live.is_some() {
+            self.start_live(None); // The list may be old by now.
+        }
     }
 
     unsafe fn launcher_dpi_changed(&mut self, dpi: u32) {
@@ -829,6 +883,24 @@ impl App {
                         }
                         return;
                     }
+                    Live(live) => {
+                        // EN_CHANGE cannot re-enter App here, so refresh directly.
+                        let word = live.word();
+                        SetWindowTextW(self.edit, wide(word).as_ptr());
+                        SendMessageW(self.edit, EM_SETSEL, word.len(), word.len() as isize);
+                        self.refresh();
+                        return;
+                    }
+                    NightLight => {
+                        match super::night_light::toggle() {
+                            Ok(on) => self.show_notice(format!(
+                                "Night light is {}.",
+                                if on { "on" } else { "off" }
+                            )),
+                            Err(error) => message(self.hwnd, &error, true),
+                        }
+                        return;
+                    }
                     LightTheme | DarkTheme => {
                         let mut next = self.settings.clone();
                         next.theme = if command == LightTheme {
@@ -893,6 +965,17 @@ impl App {
                 open_direct_url(self.hwnd, &url, self.settings.direct_link_browser)
             }
             Action::Copy(value) => copy_text(self.hwnd, &value),
+            Action::Live(live, key) => match self.choose_live(live, &key) {
+                Some(result) => result,
+                None => return,
+            },
+            Action::Volume(change) => match super::sound::volume(change) {
+                Ok(status) => {
+                    self.show_notice(status);
+                    return;
+                }
+                Err(error) => Err(error),
+            },
             Action::Settings => {
                 self.show_settings();
                 return;
@@ -1267,6 +1350,10 @@ impl App {
                 self.files_ready();
                 Some(0)
             }
+            LIVE_READY => {
+                self.live_ready();
+                Some(0)
+            }
             WM_TIMER if w == FILE_TIMER => {
                 self.start_file_search();
                 Some(0)
@@ -1387,6 +1474,124 @@ impl App {
         }
     }
 
+    /// Switches to a network, device or output. What Throw cannot switch opens
+    /// Windows' own page, which also asks for any password; Throw never does.
+    unsafe fn choose_live(&mut self, live: Live, key: &str) -> Option<Result<(), String>> {
+        self.notice.clear();
+        let mut item = self.live_items.iter().find(|i| i.key == key)?.clone();
+        if live == Live::Apps {
+            // It stayed open after being asked, so this time end it.
+            item.active |= self.close_asked.as_deref() == Some(key);
+            if !super::apps::confirm(self.hwnd, &item) {
+                self.live_status = "Cancelled. Nothing was closed.".into();
+                self.set_status(&self.live_status);
+                return None;
+            }
+            self.close_asked = Some(key.into());
+        }
+        if !item.direct {
+            let page = match live {
+                Live::Wifi => "ms-availablenetworks:",
+                Live::Bluetooth => "ms-settings:bluetooth",
+                Live::Sound => "ms-settings:sound",
+                Live::Apps => return None, // Always closed by Throw.
+            };
+            return Some(open(self.hwnd, std::ffi::OsStr::new(page)));
+        }
+        if item.active && matches!(live, Live::Wifi | Live::Sound) {
+            self.live_status = format!("{} is already in use.", item.name);
+        } else {
+            self.live_status = match (live, item.active) {
+                (Live::Sound, _) => format!("Switching to {}…", item.name),
+                (Live::Apps, _) => format!("Closing {}…", item.name),
+                (_, true) => format!("Disconnecting {}…", item.name),
+                (_, false) => format!("Connecting to {}…", item.name),
+            };
+            if self.live_worker.is_some() {
+                self.live_next = Some(item);
+            } else {
+                self.start_live(Some(item));
+            }
+        }
+        self.set_status(&self.live_status);
+        None
+    }
+
+    /// One short-lived worker: fills the open list, or switches to `chosen`.
+    unsafe fn start_live(&mut self, chosen: Option<Item>) {
+        let Some(live) = self.live else {
+            return;
+        };
+        if self.live_worker.is_some() {
+            return; // live_ready starts what is still wanted.
+        }
+        let hwnd = self.hwnd as usize;
+        let (sender, receiver) = mpsc::sync_channel(2);
+        self.live_worker = Some((live, receiver));
+        std::thread::spawn(move || {
+            super::live::run(live, chosen, &|items, status| {
+                let _ = sender.send(LiveUpdate { items, status });
+                PostMessageW(hwnd as HWND, LIVE_READY, 0, 0);
+            });
+            // Disconnect before the last wake-up: that marks the work as finished.
+            drop(sender);
+            PostMessageW(hwnd as HWND, LIVE_READY, 0, 0);
+        });
+    }
+
+    unsafe fn live_ready(&mut self) {
+        let Some((live, receiver)) = self.live_worker.take() else {
+            return;
+        };
+        let mut update = None;
+        let finished = loop {
+            match receiver.try_recv() {
+                Ok(message) => update = Some(message),
+                Err(mpsc::TryRecvError::Empty) => break false,
+                Err(mpsc::TryRecvError::Disconnected) => break true,
+            }
+        };
+        if !finished {
+            self.live_worker = Some((live, receiver));
+        }
+        if self.live == Some(live) {
+            if let Some(update) = update {
+                self.show_live(live, update);
+            }
+            if finished && self.live_next.is_some() {
+                let next = self.live_next.take();
+                self.start_live(next);
+            }
+        } else if finished {
+            self.start_live(None); // Another list was opened meanwhile.
+        }
+    }
+
+    unsafe fn show_live(&mut self, live: Live, update: LiveUpdate) {
+        let first_items = self.live_items.is_empty();
+        let status = match update.items {
+            Ok(items) => {
+                self.live_items = items;
+                update
+                    .status
+                    .unwrap_or_else(|| live.found(self.live_items.len()))
+            }
+            Err(error) => {
+                self.live_items = vec![];
+                update.status.unwrap_or(error)
+            }
+        };
+        if self.live_next.is_none() {
+            self.live_status = status;
+        }
+        self.refresh();
+        if first_items && !self.rows.is_empty() && self.context.is_none() {
+            // Enter should pick from the list, not the row shown while waiting.
+            SendMessageW(self.list, LB_SETCURSEL, 0, 0);
+            SendMessageW(self.list, LB_SETTOPINDEX, 0, 0);
+        }
+    }
+
     unsafe fn import_settings_file(&mut self, path: &std::path::Path) -> Result<(), String> {
         let bytes = read_bounded(&path, 1024 * 1024).map_err(|e| e.to_string())?;
         let mut next = self.settings.clone();
@@ -1427,6 +1632,15 @@ impl App {
         self.refresh();
         self.reindex();
         Ok(())
+    }
+}
+
+/// Keeps the same row selected when results refresh. Details in live lists
+/// change with the signal or state, so those rows are recognised by key.
+fn selection_key(row: &ResultRow) -> String {
+    match &row.action {
+        Action::Live(_, key) => key.clone(),
+        _ => row.detail.clone(),
     }
 }
 
@@ -1839,6 +2053,13 @@ unsafe fn run_native() -> Result<(), String> {
         file_drives: false,
         file_cancel: Arc::new(AtomicBool::new(false)),
         shown_query: String::new(),
+        live: None,
+        live_worker: None,
+        live_items: vec![],
+        live_status: String::new(),
+        live_next: None,
+        close_asked: None,
+        notice: String::new(),
         reindex_again: false,
         portable,
         popup: false,

@@ -66,6 +66,24 @@ Basic Arabic aliases are included for common power actions; the UI remains Engli
 - Open Windows Settings and 12 common settings pages, Control Panel, Task
   Manager and Windows indexing options. Hardware/Windows policies may limit
   settings pages, sleep or hibernation; failures are reported, not hidden.
+- Turn Windows **Night light** on or off: type `night light`. Windows has no
+  public API for this, so Throw switches the saved Quick Settings state. If a
+  Windows version stores it differently, Throw reports that and changes nothing.
+- See nearby **Wi-Fi networks** and connect: type `wifi`, optionally followed by
+  part of a name. Saved networks connect directly. New ones open the Windows
+  network list, which asks for the password; Throw never sees it. One short-lived
+  worker lists and rescans once, only while a Wi-Fi query is open.
+- Change the **volume** (`volume 30`, `volume up`, `mute`) or type `sound` to choose
+  the output in use. Windows has no public API for choosing the default output,
+  so this uses the interface behind its own Sound panel.
+- Type `bluetooth` to connect or disconnect **paired Bluetooth audio** devices.
+  Other devices open Bluetooth settings, because Windows offers apps no general
+  connect switch for them. Throw does not search for or pair new devices.
+- Type `kill` to **close an open app**, after a confirmation with **No selected by
+  default**. Working apps are asked to close and can offer to save. Only apps
+  that are not responding, or stayed open after being asked, are ended by force.
+  Windows' own desktop processes are never listed. Apps running as administrator
+  may need Task Manager.
 - Open Command Prompt or PowerShell (without a profile). This opens a terminal,
   **not** an arbitrary typed command executor.
 - Open Throw's profile, measure memory, switch Pearl/Graphite, rebuild the
